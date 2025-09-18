@@ -12,3 +12,8 @@ docs/
 
 # Dotenv file
 .env
+
+# Light Load
+.ld
+ld.py
+ld.vy

@@ -2,6 +2,8 @@
 pragma solidity ^0.8.24;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 
 /**
  * @title RebaseToken
@@ -10,26 +12,31 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
  * @notice The interest rate in the smart contract can only decrease.
  * @notice Each user will have their own interest rate that is the global interest rate at the time of depositing.
  */
-contract RebaseToken is ERC20 {
+contract RebaseToken is ERC20, Ownable, AccessControl {
     error RebaseToken__InterestRateCanOnlyDecrease(uint256 newInterestRate, uint256 oldInterestRate);
 
-    uint256 private s_interestRate = 5e10; // interest rate per second
+    uint256 private s_interestRate = (5 * PRECISION_FACTOR) / 1e8; // interest rate per second
     uint256 private constant PRECISION_FACTOR = 1e18;
+    bytes32 private constant MINT_AND_BURN_ROLE = keccak256("MINT_AND_BURN_ROLE");
     mapping(address => uint256) private s_userInterestRate;
     mapping(address => uint256) private s_userLastUpdatedTimestamp;
 
     event InterestRateSet(uint256 newInterestRate);
 
-    constructor() ERC20("RebaseToken", "RBT") {}
+    constructor() ERC20("RebaseToken", "RBT") Ownable(msg.sender) {}
 
-    /*
+    function grantMintAndBurnRole(address _account) external onlyOwner {
+        _grantRole(MINT_AND_BURN_ROLE, _account);
+    }
+
+    /**
      * @notice Set the interest rate in the contract.
      * @param _newInterestRate The new interest rate to set.
      * @dev The interest rate can only decrease.
      */
-    function setInterestRate(uint256 _newInterestRate) external {
+    function setInterestRate(uint256 _newInterestRate) external onlyOwner {
         // check to see the new interest rate is less than the current interest rate
-        if (_newInterestRate > s_interestRate) {
+        if (_newInterestRate >= s_interestRate) {
             revert RebaseToken__InterestRateCanOnlyDecrease(_newInterestRate, s_interestRate);
         }
         // set the new interest rate
@@ -37,16 +44,13 @@ contract RebaseToken is ERC20 {
         emit InterestRateSet(_newInterestRate);
     }
 
-    function mint(address _to, uint256 _amount) external {
+    function mint(address _to, uint256 _amount, uint256 _userInterestRate) external onlyRole(MINT_AND_BURN_ROLE) {
         _mintAccruedInterest(_to);
-        s_userInterestRate[_to] = s_interestRate;
+        s_userInterestRate[_to] = _userInterestRate;
         _mint(_to, _amount);
     }
 
-    function burn(address _from, uint256 _amount) external {
-        if (_amount == type(uint256).max) {
-            _amount = balanceOf(_from);
-        }
+    function burn(address _from, uint256 _amount) external onlyRole(MINT_AND_BURN_ROLE) {
         _mintAccruedInterest(_from);
         _burn(_from, _amount);
     }
@@ -69,7 +73,17 @@ contract RebaseToken is ERC20 {
         return super.transfer(_recepient, _amount);
     }
 
-    function transferFrom(address _sender, address _recepient, uint256 _amount) public override returns (bool) {}
+    function transferFrom(address _sender, address _recepient, uint256 _amount) public override returns (bool) {
+        _mintAccruedInterest(_sender);
+        _mintAccruedInterest(_recepient);
+        if (_amount == type(uint256).max) {
+            _amount = balanceOf(_sender);
+        }
+        if (balanceOf(_recepient) == 0) {
+            s_userInterestRate[_recepient] = s_userInterestRate[_sender];
+        }
+        return super.transferFrom(_sender, _recepient, _amount);
+    }
 
     function _calculateUserAccumulatedInterestSinceLastUpdate(address _user)
         internal
@@ -108,5 +122,13 @@ contract RebaseToken is ERC20 {
     // getters
     function getUserInterestRate(address _user) external view returns (uint256) {
         return s_userInterestRate[_user];
+    }
+
+    function getUserPrincipleBalance(address _user) external view returns (uint256) {
+        return super.balanceOf(_user);
+    }
+
+    function getInterestRate() external view returns (uint256) {
+        return s_interestRate;
     }
 }
